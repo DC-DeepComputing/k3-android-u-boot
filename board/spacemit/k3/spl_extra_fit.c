@@ -2,11 +2,13 @@
 /*
  * Copyright (c) 2025 Spacemit, Inc
  * Board extra FIT loader: load additional ITB files from MTD partitions
+ * or, on boards that boot straight from SPI NOR, from a raw flash offset.
  */
 
 #include <image.h>
 #include <log.h>
 #include <spl.h>
+#include <spl_load.h>
 #include <asm/global_data.h>
 #include <cpu_func.h>
 #include <mtd.h>
@@ -14,11 +16,13 @@
 #include <env.h>
 #include <mapmem.h>
 #include <linux/libfdt.h>
+#include <linux/delay.h>
 #include <linux/string.h>
 #include <vsprintf.h>
 #include <part.h>
 #include <fs.h>
 #include <asm/io.h>
+#include <spi_flash.h>
 
 #ifdef CONFIG_SPL_MMC
 #include <mmc.h>
@@ -742,6 +746,81 @@ static int load_image_from_ufs_blfs(struct spl_image_info *image, const char *im
 #endif /* CONFIG_SPL_UFS_SUPPORT */
 #endif /* CONFIG_SYS_BOOTLOADER_FS_PARTITION_NAME */
 
+#if defined(CONFIG_SPL_SPI_FLASH_SUPPORT)
+/*
+ * The K3 keeps the RCPU/ESOS payloads in a standalone "esos" partition of the
+ * boot NOR (esos.itb, vendor layout). It is read here through the SPI-NOR API
+ * directly instead of the MTD layer: mtdcore+mtdpart+mtd_uboot add ~14 KiB to
+ * the SPL, and the SPL is already hard-capped at 0x72F00 by the boot ROM.
+ * The offset mirrors CONFIG_MTDPARTS_DEFAULT, which places "esos" at 1M@704K.
+ */
+#define ESOS_NOR_OFFSET_DEFAULT	0xb0000
+
+static ulong spl_extra_spi_read(struct spl_load_info *load, ulong sector,
+				ulong count, void *buf)
+{
+	struct spi_flash *flash = load->priv;
+
+	if (!spi_flash_read(flash, sector, count, buf))
+		return count;
+
+	return 0;
+}
+
+static int load_esos_fit_from_spi(struct spl_image_info *caller_spl_image, ulong off)
+{
+	struct spi_flash *flash;
+	struct spl_load_info load;
+	struct legacy_img_hdr *header;
+	struct spl_image_info temp = { 0 };
+	void *fdt_saved;
+	int ret;
+
+	flash = spi_flash_probe(CONFIG_SF_DEFAULT_BUS, CONFIG_SF_DEFAULT_CS,
+				CONFIG_SF_DEFAULT_SPEED, CONFIG_SF_DEFAULT_MODE);
+	if (!flash) {
+		pr_err("esos: cannot probe boot SPI flash\n");
+		return -ENODEV;
+	}
+
+	header = spl_get_load_buffer(-sizeof(*header), sizeof(*header));
+	ret = spi_flash_read(flash, off, sizeof(*header), header);
+	if (ret) {
+		pr_err("esos: header read failed at 0x%lx\n", off);
+		return -EIO;
+	}
+
+	if (image_get_magic(header) != FDT_MAGIC) {
+		pr_err("esos: no FIT at 0x%lx, RCPU stays offline\n", off);
+		return -EINVAL;
+	}
+
+	/*
+	 * Let the RCPU power domain settle before programming its boot entry /
+	 * wake registers. Without this the first cold boot loses the race: the
+	 * wake write lands before the subsystem is responsive, the cores never
+	 * announce themselves, and the ESOS never serves RPMI - which shows up
+	 * later as "SBI MPXY extension not available" and no /dev/dri.
+	 */
+	mdelay(100);
+
+	spl_load_init(&load, spl_extra_spi_read, flash, 1);
+	fdt_saved = caller_spl_image->fdt_addr;
+	ret = spl_load_simple_fit(&temp, &load, off, header);
+	pr_debug("esos FIT load from 0x%lx ret %d\n", off, ret);
+
+	/*
+	 * caller_spl_image is the OpenSBI image; its fdt_addr is what SPL hands
+	 * to OpenSBI. The ESOS FIT has no "fdt" of its own, so anything the FIT
+	 * loader leaves in there must not replace the real U-Boot DT, or OpenSBI
+	 * parses garbage and loses the rpmi-mpxy channels (no MPXY device power).
+	 */
+	caller_spl_image->fdt_addr = fdt_saved;
+
+	return ret;
+}
+#endif /* CONFIG_SPL_SPI_FLASH_SUPPORT */
+
 int board_load_extra_fits(struct spl_image_info *spl_image, ulong *uboot_entry)
 {
 	/* Use board_boot_order to infer primary boot device */
@@ -765,6 +844,22 @@ int board_load_extra_fits(struct spl_image_info *spl_image, ulong *uboot_entry)
 	uboot_off = spl_extra_env_offset("uboot_offset");
 
 	switch (spl_boot_list[0]) {
+#if defined(CONFIG_SPL_SPI_FLASH_SUPPORT)
+	case BOOT_DEVICE_SPI: {
+		ulong off = env_get_ulong("esos_nor_offset", 16,
+					  ESOS_NOR_OFFSET_DEFAULT);
+
+		/*
+		 * u-boot.itb was already placed by the regular SPL SPI loader;
+		 * only the board-specific ESOS FIT is handled here.
+		 */
+		load_esos_res = load_esos_fit_from_spi(spl_image, off);
+		if (load_esos_res)
+			pr_err("esos: load failed (%d)\n", load_esos_res);
+		load_uboot_res = 0;
+		break;
+	}
+#endif
 #ifdef CONFIG_SPL_MMC
 	case BOOT_DEVICE_MMC1:
 	case BOOT_DEVICE_MMC2:

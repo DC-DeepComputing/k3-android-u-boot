@@ -21,6 +21,18 @@ DECLARE_GLOBAL_DATA_PTR;
 
 struct fw_dynamic_info opensbi_info;
 
+/*
+ * Board hook to load additional FITs and, on the K3, start the RCPU/ESOS
+ * cores before OpenSBI takes over. The vendor 2022.10 tree calls this from
+ * spl_invoke_opensbi(); the upstream port dropped both the hook and the call,
+ * which left board/spacemit/k3/spl_extra_fit.c's board_load_extra_fits()
+ * (and therefore the whole "esos" partition) unreachable.
+ */
+__weak int board_load_extra_fits(struct spl_image_info *spl_image, ulong *uboot_entry)
+{
+	return 0;
+}
+
 static int spl_opensbi_find_os_node(void *blob, int *uboot_node, int os_type)
 {
 	int fit_images_node, node;
@@ -48,9 +60,18 @@ void __noreturn spl_invoke_opensbi(struct spl_image_info *spl_image)
 {
 	int ret, os_node;
 	ulong os_entry;
+	ulong extra_uboot_entry = 0;
 	int os_type;
 	typedef void __noreturn (*opensbi_entry_t)(ulong hartid, ulong dtb, ulong info);
 	opensbi_entry_t opensbi_entry;
+
+	/*
+	 * Load the board's extra FITs (the vendor keeps the RCPU/ESOS payloads
+	 * in a separate "esos" MTD partition) and let the board start those
+	 * cores. The entry point it reports is informational only: U-Boot's own
+	 * entry is read back from /fit-images below.
+	 */
+	board_load_extra_fits(spl_image, &extra_uboot_entry);
 
 	if (!spl_image->fdt_addr) {
 		pr_err("No device tree specified in SPL image\n");
