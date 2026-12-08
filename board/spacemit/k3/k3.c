@@ -43,6 +43,7 @@
 #include <power/pmic.h>
 #include <u-boot/crc.h>
 #include <linux/errno.h>
+#include <linux/delay.h>
 #include <linux/log2.h>
 #include <linux/string.h>
 #include <spi_flash.h>
@@ -947,8 +948,89 @@ static int k3_clear_sram(void)
 	return 0;
 }
 
+/*
+ * GPU/VPU power islands in the APMU block. The control registers hold the
+ * power-switch and isolation enables for each island; writing them high
+ * releases the island and the status register then reports it as powered.
+ */
+#define K3_APMU_BASE		0xd4282800
+#define K3_APMU_PWR_STATUS	0xf0
+#define K3_APMU_GPU_CTRL	0xd0
+#define K3_APMU_VPU_CTRL	0xa8
+
+#define K3_APMU_SLEEP1		BIT(2)
+#define K3_APMU_SLEEP2		BIT(3)
+#define K3_APMU_ISOLATION	BIT(1)
+
+/**
+ * k3_apmu_power_on_domain() - power up one APMU island
+ * @ctrl: APMU control register offset
+ * @bit:  bit in K3_APMU_PWR_STATUS that reports the island as powered
+ */
+static void k3_apmu_power_on_domain(u32 ctrl, u32 bit)
+{
+	void __iomem *apmu = (void __iomem *)K3_APMU_BASE;
+	int i;
+
+	if (readl(apmu + K3_APMU_PWR_STATUS) & BIT(bit))
+		return;
+
+	writel(readl(apmu + ctrl) | K3_APMU_SLEEP1, apmu + ctrl);
+	udelay(25);
+	writel(readl(apmu + ctrl) | K3_APMU_SLEEP2, apmu + ctrl);
+	udelay(25);
+	writel(readl(apmu + ctrl) | K3_APMU_ISOLATION, apmu + ctrl);
+	udelay(15);
+
+	for (i = 0; i < 10000; i++) {
+		if (readl(apmu + K3_APMU_PWR_STATUS) & BIT(bit))
+			return;
+		udelay(6);
+	}
+
+	printf("APMU: island 0x%x failed to power on (status 0x%08x)\n",
+	       ctrl, readl(apmu + K3_APMU_PWR_STATUS));
+}
+
+static void k3_apmu_power_on_gpu_vpu(void)
+{
+	k3_apmu_power_on_domain(K3_APMU_GPU_CTRL, 0);
+	k3_apmu_power_on_domain(K3_APMU_VPU_CTRL, 1);
+
+	debug("APMU power status: 0x%08x\n",
+	      readl((void __iomem *)(K3_APMU_BASE + K3_APMU_PWR_STATUS)));
+}
+
+/**
+ * k3_bootargs_keep_domains() - make sure pd_ignore_unused is in the cmdline
+ *
+ * genpd_power_off_unused() disables every domain with no attached device at
+ * late_initcall_sync time, which is before the GPU/VPU devices probe.  The
+ * kernel honours the pd_ignore_unused parameter, so advertise it here; the
+ * value is only appended once, and the Android boot image cmdline is still
+ * concatenated afterwards by bootflow.
+ */
+static void k3_bootargs_keep_domains(void)
+{
+	const char *cur = env_get("bootargs");
+	char buf[CONFIG_SYS_CBSIZE + 32];
+
+	if (cur && strstr(cur, "pd_ignore_unused"))
+		return;
+
+	if (cur && cur[0])
+		snprintf(buf, sizeof(buf), "%s pd_ignore_unused", cur);
+	else
+		strlcpy(buf, "pd_ignore_unused", sizeof(buf));
+
+	env_set("bootargs", buf);
+}
+
 int board_late_init(void)
 {
+	k3_apmu_power_on_gpu_vpu();
+	k3_bootargs_keep_domains();
+
 #if CONFIG_IS_ENABLED(HWMON_SENSORS_CTF2301) || CONFIG_IS_ENABLED(RT7451_RETIMER)
 	struct udevice *dev;
 #endif
