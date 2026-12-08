@@ -137,6 +137,30 @@
 	status = "okay";
 };
 
+&sdhci0 {
+	pinctrl-names = "default","uhs";
+	pinctrl-0 = <&pinctrl_mmc1>;
+	pinctrl-1 = <&pinctrl_mmc1_uhs>;
+	bus-width = <4>;
+	cd-gpios = <&gpio 88 0>;
+	cd-inverted;
+	vqmmc-supply = <&ldo_1>;
+	clock-frequency = <204800000>;
+	spacemit,tx_delaycode = <0x1f>;
+	sdh-phy-module = <0>;
+	status = "okay";
+};
+
+&sdhci2 {
+	bus-width = <8>;
+	non-removable;
+	mmc-hs400-1_8v;
+	mmc-hs400-enhanced-strobe;
+	clock-frequency = <375000000>;
+	sdh-phy-module = <1>;
+	status = "okay";
+};
+
 &usb2_host_u2phy {
 	status = "disabled";
 };
@@ -162,6 +186,32 @@
 	dwc3@cad00000 {
 		dr_mode = "peripheral";
 	};
+};
+
+&usb3_portb_u2phy {
+	status = "okay";
+};
+
+&usb3_portb_u3phy {
+	status = "okay";
+};
+
+&usb3_portb {
+	/* TypeC */
+	status = "okay";
+};
+
+&usb3_portc_u2phy {
+	status = "okay";
+};
+
+&usb3_portc_u3phy {
+	status = "okay";
+};
+
+&usb3_portc {
+	/* TypeC */
+	status = "okay";
 };
 
 &usb3_portd_u2phy {
@@ -478,6 +528,38 @@
 	};
 };
 
+/ {
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm18 0 2000>;
+		brightness-levels = <
+			  0  20  20  20  21  21  21  21
+			 22  22  22  22  23  23  23  24
+			 24  24  25  25  25  26  26  27
+			 27  28  28  29  29  30  30  31
+			 31  32  32  33  33  34  34  35
+			 36  36  37  38  38  39  40  41
+			 41  42  43  44  45  45  46  47
+			 48  49  50  51  52  53  54  55
+			 56  57  58  59  60  61  62  63
+			 64  65  67  68  69  70  72  73
+			 74  75  77  78  79  81  82  84
+			 85  87  88  90  91  93  94  96
+			 98  99 101 103 104 106 108 110
+			112 113 115 117 119 121 123 125
+			127 129 131 133 135 137 139 141
+			143 145 147 149 152 154 156 158
+			161 163 165 168 170 173 175 178
+			180 183 186 188 191 194 196 199
+			202 205 208 210 213 216 219 222
+			225 228 231 234 238 241 244 247
+			251 255
+		>;
+		default-brightness-level = <7>;
+		status = "okay";
+	};
+};
+
 /*
  * Display: pipeline 0 (eDP0) drives the internal 13" panel over the ribbon
  * cable, pipeline 1 (DP1) is routed to the USB-C connector.
@@ -489,9 +571,34 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		dpu_out_edp0: endpoint@0 {
+			reg = <0>;
+			remote-endpoint = <&edp0_in_dpu>;
+		};
+
 		dpu_out_dp1: endpoint@1 {
 			reg = <1>;
 			remote-endpoint = <&dp1_in_dpu>;
+		};
+	};
+};
+
+&edp0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_dp0_1>;
+	power-gpios = <&gpio 101 0>;
+	enable-gpios = <&gpio 118 0>;
+	backlight = <&backlight>;
+	status = "okay";
+
+	ports {
+		edp0_in: port {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			edp0_in_dpu: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&dpu_out_edp0>;
+			};
 		};
 	};
 };
